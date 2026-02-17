@@ -77,6 +77,8 @@ fn parse_desktop_entry(path: &Path) -> Option<AppEntry> {
     let mut name = None;
     let mut exec = None;
     let mut no_display = false;
+    let mut categories = String::new();
+    let mut only_show_in = None::<String>;
 
     for raw in content.lines() {
         let line = raw.trim();
@@ -101,6 +103,8 @@ fn parse_desktop_entry(path: &Path) -> Option<AppEntry> {
                     }
                 }
                 "Type" if v.trim() != "Application" => return None,
+                "Categories" => categories = v.trim().to_lowercase(),
+                "OnlyShowIn" => only_show_in = Some(v.trim().to_string()),
                 _ => {}
             }
         }
@@ -116,7 +120,50 @@ fn parse_desktop_entry(path: &Path) -> Option<AppEntry> {
         return None;
     }
 
+    // Filter out non-user-facing apps
+    if is_junk_app(&name, &exec, &categories, &only_show_in) {
+        return None;
+    }
+
     Some(AppEntry { name, exec })
+}
+
+fn is_junk_app(name: &str, _exec: &str, categories: &str, only_show_in: &Option<String>) -> bool {
+    let lower = name.to_lowercase();
+
+    // Filter known non-user-facing categories
+    let junk_categories = ["documentation", "x-kde-more", "konsole"];
+    for cat in &junk_categories {
+        if categories.contains(cat) {
+            return true;
+        }
+    }
+
+    // Filter known system/dev tools that clutter the launcher
+    let junk_prefixes = [
+        "avahi", "bssh", "bvnc", "cmake", "qv4l2", "qvidcap", "electron", "lstopo",
+    ];
+    for prefix in &junk_prefixes {
+        if lower.starts_with(prefix) {
+            return true;
+        }
+    }
+
+    // Filter desktop-specific entries that won't work outside their DE
+    if let Some(show_in) = only_show_in {
+        let envs: Vec<&str> = show_in.split(';').map(str::trim).collect();
+        let current_desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_lowercase();
+        if !envs
+            .iter()
+            .any(|e| current_desktop.contains(&e.to_lowercase()))
+        {
+            return true;
+        }
+    }
+
+    false
 }
 
 fn clean_exec(exec: &str) -> String {
