@@ -120,14 +120,14 @@ impl SpotlyApp {
         self.icon_cache.get(icon_path).map(|t| t.id())
     }
 
-    fn filtered_indices(&self) -> (Option<String>, Option<String>, Vec<usize>) {
+    fn filtered_indices(&self) -> (Option<String>, Option<String>, Vec<usize>, bool) {
         let calc_result = calc::evaluate(&self.query);
         let google_query = if self.query.trim().is_empty() {
             None
         } else {
             Some(self.query.trim().to_string())
         };
-        let apps = search_apps(&self.query, &self.apps, self.config.max_results)
+        let apps: Vec<usize> = search_apps(&self.query, &self.apps, self.config.max_results)
             .into_iter()
             .filter_map(|entry| {
                 self.apps
@@ -135,7 +135,14 @@ impl SpotlyApp {
                     .position(|a| a.name == entry.name && a.exec == entry.exec)
             })
             .collect();
-        (calc_result, google_query, apps)
+
+        let query = self.query.trim().to_lowercase();
+        let has_name_match = !query.is_empty()
+            && apps
+                .iter()
+                .any(|&idx| self.apps[idx].name.to_lowercase().contains(&query));
+
+        (calc_result, google_query, apps, has_name_match)
     }
 }
 
@@ -221,9 +228,11 @@ impl eframe::App for SpotlyApp {
                 ui.add_space(4.0);
 
                 // === Results ===
-                let (calc_result, google_query, app_indices) = self.filtered_indices();
+                let (calc_result, google_query, app_indices, has_name_match) =
+                    self.filtered_indices();
                 let has_calc = calc_result.is_some();
                 let has_google = google_query.is_some();
+                let google_after_apps = has_name_match;
                 let total_items = app_indices.len()
                     + if has_calc { 1 } else { 0 }
                     + if has_google { 1 } else { 0 };
@@ -259,11 +268,13 @@ impl eframe::App for SpotlyApp {
                             idx += 1;
                         }
 
-                        // Google result row
-                        if let Some(ref query) = google_query {
-                            let is_selected = idx == self.selected;
-                            draw_google_row(ui, query, is_selected);
-                            idx += 1;
+                        // Google result row (before apps when no app name matches)
+                        if !google_after_apps {
+                            if let Some(ref query) = google_query {
+                                let is_selected = idx == self.selected;
+                                draw_google_row(ui, query, is_selected);
+                                idx += 1;
+                            }
                         }
 
                         // App result rows
@@ -276,6 +287,14 @@ impl eframe::App for SpotlyApp {
                             let app_name = &self.apps[app_idx].name;
                             draw_app_row(ui, app_name, icon_texture, is_selected);
                             idx += 1;
+                        }
+
+                        // Google result row (after apps when app name matches)
+                        if google_after_apps {
+                            if let Some(ref query) = google_query {
+                                let is_selected = idx == self.selected;
+                                draw_google_row(ui, query, is_selected);
+                            }
                         }
 
                         // Empty state
@@ -295,18 +314,40 @@ impl eframe::App for SpotlyApp {
                 if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && total_items > 0 {
                     if has_calc && self.selected == 0 {
                         close = true;
-                    } else if has_google && self.selected == if has_calc { 1 } else { 0 } {
-                        if let Some(query) = google_query.as_deref() {
-                            let _ = web::search_google(query);
-                        }
-                        close = true;
                     } else {
-                        let offset = if has_calc { 1 } else { 0 } + if has_google { 1 } else { 0 };
-                        let app_index = self.selected.saturating_sub(offset);
-                        if let Some(&matched_index) = app_indices.get(app_index) {
-                            let _ = launch_app(&self.apps[matched_index]);
+                        let app_start = (if has_calc { 1 } else { 0 })
+                            + if !google_after_apps && has_google {
+                                1
+                            } else {
+                                0
+                            };
+                        let app_end = app_start + app_indices.len();
+                        let google_index = if has_google {
+                            if google_after_apps {
+                                app_end
+                            } else {
+                                if has_calc {
+                                    1
+                                } else {
+                                    0
+                                }
+                            }
+                        } else {
+                            usize::MAX
+                        };
+
+                        if has_google && self.selected == google_index {
+                            if let Some(query) = google_query.as_deref() {
+                                let _ = web::search_google(query);
+                            }
+                            close = true;
+                        } else if self.selected >= app_start && self.selected < app_end {
+                            let app_index = self.selected - app_start;
+                            if let Some(&matched_index) = app_indices.get(app_index) {
+                                let _ = launch_app(&self.apps[matched_index]);
+                            }
+                            close = true;
                         }
-                        close = true;
                     }
                 }
             });
