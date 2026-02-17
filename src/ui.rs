@@ -1,7 +1,10 @@
 use anyhow::Result;
 use eframe::egui;
+use resvg::{tiny_skia, usvg};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use crate::apps::{AppEntry, launch_app, search_apps};
+use crate::apps::{launch_app, search_apps, AppEntry};
 use crate::calc;
 use crate::config::Config;
 use crate::web;
@@ -71,6 +74,8 @@ fn configure_style(ctx: &egui::Context) {
 struct SpotlyApp {
     config: Config,
     apps: Vec<AppEntry>,
+    icon_cache: HashMap<PathBuf, egui::TextureHandle>,
+    failed_icons: HashSet<PathBuf>,
     query: String,
     selected: usize,
     prev_query: String,
@@ -82,11 +87,37 @@ impl SpotlyApp {
         Self {
             config,
             apps,
+            icon_cache: HashMap::new(),
+            failed_icons: HashSet::new(),
             query: String::new(),
             selected: 0,
             prev_query: String::new(),
             has_been_focused: false,
         }
+    }
+
+    fn icon_texture_for(
+        &mut self,
+        ctx: &egui::Context,
+        icon_path: &Path,
+    ) -> Option<egui::TextureId> {
+        if self.failed_icons.contains(icon_path) {
+            return None;
+        }
+
+        if !self.icon_cache.contains_key(icon_path) {
+            match load_icon_texture(ctx, icon_path) {
+                Some(texture) => {
+                    self.icon_cache.insert(icon_path.to_path_buf(), texture);
+                }
+                None => {
+                    self.failed_icons.insert(icon_path.to_path_buf());
+                    return None;
+                }
+            }
+        }
+
+        self.icon_cache.get(icon_path).map(|t| t.id())
     }
 
     fn filtered_indices(&self) -> (Option<String>, Option<String>, Vec<usize>) {
@@ -237,9 +268,13 @@ impl eframe::App for SpotlyApp {
 
                         // App result rows
                         for &app_idx in &app_indices {
-                            let app = &self.apps[app_idx];
+                            let app_icon_path = self.apps[app_idx].icon_path.clone();
                             let is_selected = idx == self.selected;
-                            draw_app_row(ui, &app.name, is_selected);
+                            let icon_texture = app_icon_path
+                                .as_deref()
+                                .and_then(|path| self.icon_texture_for(ctx, path));
+                            let app_name = &self.apps[app_idx].name;
+                            draw_app_row(ui, app_name, icon_texture, is_selected);
                             idx += 1;
                         }
 
@@ -282,7 +317,7 @@ impl eframe::App for SpotlyApp {
     }
 }
 
-fn draw_app_row(ui: &mut egui::Ui, name: &str, selected: bool) {
+fn draw_app_row(ui: &mut egui::Ui, name: &str, icon: Option<egui::TextureId>, selected: bool) {
     let desired_size = egui::vec2(ui.available_width(), 36.0);
     let (rect, _response) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
 
@@ -293,10 +328,22 @@ fn draw_app_row(ui: &mut egui::Ui, name: &str, selected: bool) {
             .rect_filled(row_rect, egui::CornerRadius::same(8), SELECTED_BG);
     }
 
-    // Colored dot icon
-    let icon_center = egui::pos2(row_rect.left() + 16.0, row_rect.center().y);
-    ui.painter()
-        .circle_filled(icon_center, 4.0, ACCENT.gamma_multiply(0.7));
+    if let Some(texture) = icon {
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(row_rect.left() + 16.0, row_rect.center().y),
+            egui::vec2(18.0, 18.0),
+        );
+        ui.painter().image(
+            texture,
+            icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    } else {
+        let icon_center = egui::pos2(row_rect.left() + 16.0, row_rect.center().y);
+        ui.painter()
+            .circle_filled(icon_center, 4.0, ACCENT.gamma_multiply(0.7));
+    }
 
     // App name
     let text_pos = egui::pos2(row_rect.left() + 34.0, row_rect.center().y - 8.0);
@@ -312,6 +359,40 @@ fn draw_app_row(ui: &mut egui::Ui, name: &str, selected: bool) {
         egui::FontId::proportional(14.0),
         text_color,
     );
+}
+
+fn load_icon_texture(ctx: &egui::Context, icon_path: &Path) -> Option<egui::TextureHandle> {
+    let bytes = std::fs::read(icon_path).ok()?;
+    let image = if is_svg(icon_path) {
+        load_svg_rgba(&bytes)?
+    } else {
+        image::load_from_memory(&bytes).ok()?.to_rgba8()
+    };
+    let size = [image.width() as usize, image.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Some(ctx.load_texture(
+        format!("app-icon:{}", icon_path.display()),
+        color_image,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("svg"))
+        .unwrap_or(false)
+}
+
+fn load_svg_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let options = usvg::Options::default();
+    let tree = usvg::Tree::from_data(bytes, &options).ok()?;
+    let size = tree.size().to_int_size();
+    let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height())?;
+    let mut pixmap_mut = pixmap.as_mut();
+    resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap_mut);
+
+    image::RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take())
 }
 
 fn draw_calc_row(ui: &mut egui::Ui, result: &str, selected: bool) {

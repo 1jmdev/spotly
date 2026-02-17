@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use directories::{BaseDirs, UserDirs};
 
@@ -8,6 +10,8 @@ use directories::{BaseDirs, UserDirs};
 pub struct AppEntry {
     pub name: String,
     pub exec: String,
+    pub icon_path: Option<PathBuf>,
+    pub search_text: String,
 }
 
 pub fn load_apps() -> Vec<AppEntry> {
@@ -41,7 +45,7 @@ pub fn search_apps<'a>(query: &str, apps: &'a [AppEntry], limit: usize) -> Vec<&
         .iter()
         .filter_map(|app| {
             let name = app.name.to_lowercase();
-            let score = score_match(&q, &name)?;
+            let score = score_match(&q, &name, &app.search_text)?;
             Some((app, score))
         })
         .collect();
@@ -76,6 +80,10 @@ fn parse_desktop_entry(path: &Path) -> Option<AppEntry> {
     let mut in_desktop = false;
     let mut name = None;
     let mut exec = None;
+    let mut icon = None;
+    let mut generic_name = String::new();
+    let mut comment = String::new();
+    let mut keywords = String::new();
     let mut no_display = false;
     let mut categories = String::new();
     let mut only_show_in = None::<String>;
@@ -97,6 +105,10 @@ fn parse_desktop_entry(path: &Path) -> Option<AppEntry> {
             match k {
                 "Name" => name = Some(v.trim().to_string()),
                 "Exec" => exec = Some(clean_exec(v.trim())),
+                "Icon" => icon = Some(v.trim().to_string()),
+                "GenericName" => generic_name = v.trim().to_string(),
+                "Comment" => comment = v.trim().to_string(),
+                "Keywords" => keywords = v.trim().to_string(),
                 "NoDisplay" | "Hidden" => {
                     if v.trim().eq_ignore_ascii_case("true") {
                         no_display = true;
@@ -125,7 +137,26 @@ fn parse_desktop_entry(path: &Path) -> Option<AppEntry> {
         return None;
     }
 
-    Some(AppEntry { name, exec })
+    let icon_path = icon
+        .as_deref()
+        .and_then(|raw| resolve_icon_path(raw, path.parent()));
+
+    let search_text = format!(
+        "{} {} {} {} {}",
+        name,
+        generic_name,
+        comment,
+        keywords.replace(';', " "),
+        exec
+    )
+    .to_lowercase();
+
+    Some(AppEntry {
+        name,
+        exec,
+        icon_path,
+        search_text,
+    })
 }
 
 fn is_junk_app(name: &str, _exec: &str, categories: &str, only_show_in: &Option<String>) -> bool {
@@ -181,7 +212,7 @@ fn clean_exec(exec: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn score_match(query: &str, name: &str) -> Option<i32> {
+fn score_match(query: &str, name: &str, search_text: &str) -> Option<i32> {
     if name == query {
         return Some(1000);
     }
@@ -199,5 +230,170 @@ fn score_match(query: &str, name: &str) -> Option<i32> {
         return Some(300 - name.len() as i32);
     }
 
+    if search_text.contains(query) {
+        return Some(120);
+    }
+
     None
+}
+
+fn resolve_icon_path(raw: &str, desktop_dir: Option<&Path>) -> Option<PathBuf> {
+    let icon = raw.trim();
+    if icon.is_empty() {
+        return None;
+    }
+
+    let icon_path = Path::new(icon);
+    if icon_path.is_absolute() {
+        return normalized_icon_path(icon_path);
+    }
+
+    if icon.contains('/') {
+        if let Some(dir) = desktop_dir {
+            return normalized_icon_path(&dir.join(icon));
+        }
+    }
+
+    let icon_map = icon_index();
+    for key in icon_lookup_keys(icon) {
+        if let Some(path) = icon_map.get(&key) {
+            return Some(path.clone());
+        }
+    }
+
+    None
+}
+
+fn icon_lookup_keys(icon: &str) -> Vec<String> {
+    let mut keys = Vec::with_capacity(4);
+    let raw = icon.to_lowercase();
+    keys.push(raw.clone());
+
+    if let Some(stem) = Path::new(icon).file_stem().and_then(|s| s.to_str()) {
+        let stem = stem.to_lowercase();
+        if stem != raw {
+            keys.push(stem.clone());
+        }
+        if !stem.ends_with("-symbolic") {
+            keys.push(format!("{stem}-symbolic"));
+        }
+    } else if !raw.ends_with("-symbolic") {
+        keys.push(format!("{raw}-symbolic"));
+    }
+
+    keys
+}
+
+fn normalized_icon_path(path: &Path) -> Option<PathBuf> {
+    if is_supported_icon_file(path) {
+        return Some(path.to_path_buf());
+    }
+
+    if path.extension().is_none() {
+        for ext in ["svg", "png", "webp", "ico", "jpg", "jpeg", "bmp"] {
+            let candidate = path.with_extension(ext);
+            if is_supported_icon_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn is_supported_icon_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+
+    matches!(
+        icon_extension(path).as_deref(),
+        Some("svg" | "png" | "jpg" | "jpeg" | "bmp" | "ico" | "webp")
+    )
+}
+
+fn icon_index() -> &'static HashMap<String, PathBuf> {
+    static ICONS: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
+    ICONS.get_or_init(build_icon_index)
+}
+
+fn build_icon_index() -> HashMap<String, PathBuf> {
+    let mut icons = HashMap::new();
+
+    for dir in icon_search_dirs() {
+        index_icons_in_dir(&dir, &mut icons);
+    }
+
+    icons
+}
+
+fn icon_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+
+    if let Some(base) = BaseDirs::new() {
+        dirs.push(base.home_dir().join(".local/share/icons"));
+        dirs.push(base.home_dir().join(".icons"));
+    }
+
+    dirs.push(PathBuf::from("/usr/share/icons"));
+    dirs.push(PathBuf::from("/usr/local/share/icons"));
+    dirs.push(PathBuf::from("/usr/share/pixmaps"));
+
+    dirs
+}
+
+fn index_icons_in_dir(root: &Path, out: &mut HashMap<String, PathBuf>) {
+    if !root.is_dir() {
+        return;
+    }
+
+    let mut stack = vec![root.to_path_buf()];
+
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+
+            if !is_supported_icon_file(&path) {
+                continue;
+            }
+
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+
+            let key = stem.to_lowercase();
+            match out.get(&key) {
+                Some(existing) if icon_priority(existing) >= icon_priority(&path) => {}
+                _ => {
+                    out.insert(key, path);
+                }
+            }
+        }
+    }
+}
+
+fn icon_priority(path: &Path) -> u8 {
+    match icon_extension(path).as_deref() {
+        Some("svg") => 5,
+        Some("png") => 4,
+        Some("webp") => 3,
+        Some("ico") => 2,
+        Some("jpg" | "jpeg" | "bmp") => 1,
+        _ => 0,
+    }
+}
+
+fn icon_extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
 }
