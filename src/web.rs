@@ -3,7 +3,8 @@ use std::process::Command;
 
 pub fn search_google(query: &str) -> Result<()> {
     let url = google_search_url(query).context("search query is empty")?;
-    open_in_default_browser(&url)
+    let browser = open_in_default_browser(&url)?;
+    focus_browser_window(browser)
 }
 
 pub fn google_search_url(query: &str) -> Option<String> {
@@ -16,18 +17,56 @@ pub fn google_search_url(query: &str) -> Option<String> {
     Some(format!("https://www.google.com/search?q={encoded}"))
 }
 
-fn open_in_default_browser(url: &str) -> Result<()> {
+fn open_in_default_browser(url: &str) -> Result<Option<&'static str>> {
     if try_open_default(url).is_ok() {
-        return Ok(());
+        return Ok(None);
     }
 
-    for (program, args) in fallback_browser_commands(url) {
+    for (program, args, browser_name) in fallback_browser_commands(url) {
         if run_open_command(program, &args).is_ok() {
-            return Ok(());
+            return Ok(browser_name);
         }
     }
 
     bail!("failed to open browser for URL")
+}
+
+fn focus_browser_window(browser_name: Option<&'static str>) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        return focus_macos_browser(browser_name);
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn focus_macos_browser(browser_name: Option<&'static str>) -> Result<()> {
+    if let Some(name) = browser_name {
+        let script = format!("tell application \"{name}\" to activate");
+        run_open_command("osascript", &["-e", &script])?;
+        return Ok(());
+    }
+
+    let output = Command::new("osascript")
+        .args(["-e", "id of application (path to default web browser)"])
+        .output()
+        .context("failed to resolve default browser on macOS")?;
+    if !output.status.success() {
+        bail!("failed to resolve default browser on macOS")
+    }
+
+    let bundle_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if bundle_id.is_empty() {
+        bail!("resolved empty default browser bundle id")
+    }
+
+    let script = format!("tell application id \"{bundle_id}\" to activate");
+    run_open_command("osascript", &["-e", &script])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn focus_macos_browser(_browser_name: Option<&'static str>) -> Result<()> {
+    Ok(())
 }
 
 fn try_open_default(url: &str) -> Result<()> {
@@ -40,28 +79,40 @@ fn try_open_default(url: &str) -> Result<()> {
     }
 }
 
-fn fallback_browser_commands(url: &str) -> Vec<(&'static str, Vec<&str>)> {
+fn fallback_browser_commands(url: &str) -> Vec<(&'static str, Vec<&str>, Option<&'static str>)> {
     if cfg!(target_os = "macos") {
         vec![
-            ("open", vec!["-a", "Google Chrome", url]),
-            ("open", vec!["-a", "Safari", url]),
-            ("open", vec!["-a", "Firefox", url]),
-            ("open", vec!["-a", "Brave Browser", url]),
-            ("open", vec!["-a", "Microsoft Edge", url]),
+            (
+                "open",
+                vec!["-a", "Google Chrome", url],
+                Some("Google Chrome"),
+            ),
+            ("open", vec!["-a", "Safari", url], Some("Safari")),
+            ("open", vec!["-a", "Firefox", url], Some("Firefox")),
+            (
+                "open",
+                vec!["-a", "Brave Browser", url],
+                Some("Brave Browser"),
+            ),
+            (
+                "open",
+                vec!["-a", "Microsoft Edge", url],
+                Some("Microsoft Edge"),
+            ),
         ]
     } else if cfg!(target_os = "windows") {
         vec![
-            ("chrome", vec![url]),
-            ("msedge", vec![url]),
-            ("firefox", vec![url]),
+            ("chrome", vec![url], Some("Google Chrome")),
+            ("msedge", vec![url], Some("Microsoft Edge")),
+            ("firefox", vec![url], Some("Firefox")),
         ]
     } else {
         vec![
-            ("google-chrome", vec![url]),
-            ("chromium", vec![url]),
-            ("firefox", vec![url]),
-            ("brave-browser", vec![url]),
-            ("opera", vec![url]),
+            ("google-chrome", vec![url], Some("Google Chrome")),
+            ("chromium", vec![url], Some("Chromium")),
+            ("firefox", vec![url], Some("Firefox")),
+            ("brave-browser", vec![url], Some("Brave Browser")),
+            ("opera", vec![url], Some("Opera")),
         ]
     }
 }
