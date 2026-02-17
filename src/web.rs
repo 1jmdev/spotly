@@ -75,7 +75,52 @@ fn try_open_default(url: &str) -> Result<()> {
     } else if cfg!(target_os = "windows") {
         run_open_command("cmd", &["/C", "start", "", url])
     } else {
-        run_open_command("xdg-open", &[url])
+        if try_open_default_linux_browser(url).is_ok() {
+            Ok(())
+        } else if run_open_command("gio", &["open", url]).is_ok() {
+            Ok(())
+        } else {
+            run_open_command("xdg-open", &[url])
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn try_open_default_linux_browser(url: &str) -> Result<()> {
+    if let Some(desktop_file) = default_browser_desktop_file() {
+        if let Some(app_id) = desktop_file.strip_suffix(".desktop") {
+            if run_open_command("gtk-launch", &[app_id, url]).is_ok() {
+                return Ok(());
+            }
+        }
+        if run_open_command("gtk-launch", &[&desktop_file, url]).is_ok() {
+            return Ok(());
+        }
+    }
+
+    bail!("failed to launch default browser desktop app")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn try_open_default_linux_browser(_url: &str) -> Result<()> {
+    bail!("linux browser resolution unsupported on this platform")
+}
+
+#[cfg(target_os = "linux")]
+fn default_browser_desktop_file() -> Option<String> {
+    let output = Command::new("xdg-settings")
+        .args(["get", "default-web-browser"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let desktop = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if desktop.is_empty() {
+        None
+    } else {
+        Some(desktop)
     }
 }
 
