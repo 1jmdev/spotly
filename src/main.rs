@@ -1,6 +1,7 @@
 mod apps;
 mod calc;
 mod config;
+mod hotkey;
 mod ipc;
 mod ui;
 
@@ -115,14 +116,16 @@ fn kill_child(child: &mut Option<Child>) {
 fn print_bind() -> Result<()> {
     let cfg = Config::load_or_create()?;
     let exe = std::env::current_exe()?;
+    let exe_str = exe.display().to_string();
+    let hotkey = hotkey::Hotkey::parse(&cfg.hotkey)?;
 
     println!("Configured hotkey: {}", cfg.hotkey);
     println!();
     println!("Hyprland:");
-    println!("bind = ALT, SPACE, exec, {} toggle", exe.display());
+    println!("{}", hotkey.hyprland_bind(&exe_str));
     println!();
     println!("Sway:");
-    println!("bindsym Mod1+space exec {} toggle", exe.display());
+    println!("{}", hotkey.sway_bind(&exe_str));
 
     Ok(())
 }
