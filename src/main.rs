@@ -1,4 +1,7 @@
+mod apps;
+mod calc;
 mod config;
+mod ui;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -33,11 +36,14 @@ fn main() -> Result<()> {
             println!("daemon not implemented yet");
             Ok(())
         }
-        Command::Ui => {
-            println!("ui not implemented yet");
-            Ok(())
-        }
+        Command::Ui => run_ui(),
     }
+}
+
+fn run_ui() -> Result<()> {
+    let cfg = Config::load_or_create()?;
+    let apps = apps::load_apps();
+    ui::run(cfg, apps)
 }
 
 fn print_bind() -> Result<()> {
