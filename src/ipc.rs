@@ -10,8 +10,8 @@ pub fn socket_path() -> PathBuf {
         return PathBuf::from(runtime).join("spotly.sock");
     }
 
-    let uid = std::env::var("UID").unwrap_or_else(|_| "0".to_string());
-    PathBuf::from(format!("/tmp/spotly-{uid}.sock"))
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+    PathBuf::from(format!("/tmp/spotly-{user}.sock"))
 }
 
 pub fn bind_listener() -> Result<UnixListener> {
