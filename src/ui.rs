@@ -1,9 +1,10 @@
 use anyhow::Result;
 use eframe::egui;
 
-use crate::apps::{launch_app, search_apps, AppEntry};
+use crate::apps::{AppEntry, launch_app, search_apps};
 use crate::calc;
 use crate::config::Config;
+use crate::web;
 
 const BG_COLOR: egui::Color32 = egui::Color32::from_rgb(30, 30, 30);
 const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(50, 50, 50);
@@ -13,6 +14,7 @@ const ACCENT: egui::Color32 = egui::Color32::from_rgb(99, 102, 241);
 const SELECTED_BG: egui::Color32 = egui::Color32::from_rgb(55, 55, 65);
 const SEPARATOR_COLOR: egui::Color32 = egui::Color32::from_rgb(60, 60, 60);
 const CALC_ACCENT: egui::Color32 = egui::Color32::from_rgb(129, 140, 248);
+const GOOGLE_ACCENT: egui::Color32 = egui::Color32::from_rgb(88, 166, 255);
 const BORDER_COLOR: egui::Color32 = egui::Color32::from_rgb(70, 70, 70);
 
 pub fn run(config: Config, apps: Vec<AppEntry>) -> Result<()> {
@@ -87,8 +89,13 @@ impl SpotlyApp {
         }
     }
 
-    fn filtered_indices(&self) -> (Option<String>, Vec<usize>) {
+    fn filtered_indices(&self) -> (Option<String>, Option<String>, Vec<usize>) {
         let calc_result = calc::evaluate(&self.query);
+        let google_query = if self.query.trim().is_empty() {
+            None
+        } else {
+            Some(self.query.trim().to_string())
+        };
         let apps = search_apps(&self.query, &self.apps, self.config.max_results)
             .into_iter()
             .filter_map(|entry| {
@@ -97,7 +104,7 @@ impl SpotlyApp {
                     .position(|a| a.name == entry.name && a.exec == entry.exec)
             })
             .collect();
-        (calc_result, apps)
+        (calc_result, google_query, apps)
     }
 }
 
@@ -183,9 +190,12 @@ impl eframe::App for SpotlyApp {
                 ui.add_space(4.0);
 
                 // === Results ===
-                let (calc_result, app_indices) = self.filtered_indices();
+                let (calc_result, google_query, app_indices) = self.filtered_indices();
                 let has_calc = calc_result.is_some();
-                let total_items = app_indices.len() + if has_calc { 1 } else { 0 };
+                let has_google = google_query.is_some();
+                let total_items = app_indices.len()
+                    + if has_calc { 1 } else { 0 }
+                    + if has_google { 1 } else { 0 };
 
                 if self.selected >= total_items && total_items > 0 {
                     self.selected = total_items - 1;
@@ -218,6 +228,13 @@ impl eframe::App for SpotlyApp {
                             idx += 1;
                         }
 
+                        // Google result row
+                        if let Some(ref query) = google_query {
+                            let is_selected = idx == self.selected;
+                            draw_google_row(ui, query, is_selected);
+                            idx += 1;
+                        }
+
                         // App result rows
                         for &app_idx in &app_indices {
                             let app = &self.apps[app_idx];
@@ -241,14 +258,21 @@ impl eframe::App for SpotlyApp {
 
                 // Handle Enter to launch
                 if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && total_items > 0 {
-                    let offset = if has_calc { 1 } else { 0 };
-                    if self.selected >= offset {
-                        let app_index = self.selected - offset;
+                    if has_calc && self.selected == 0 {
+                        close = true;
+                    } else if has_google && self.selected == if has_calc { 1 } else { 0 } {
+                        if let Some(query) = google_query.as_deref() {
+                            let _ = web::search_google(query);
+                        }
+                        close = true;
+                    } else {
+                        let offset = if has_calc { 1 } else { 0 } + if has_google { 1 } else { 0 };
+                        let app_index = self.selected.saturating_sub(offset);
                         if let Some(&matched_index) = app_indices.get(app_index) {
                             let _ = launch_app(&self.apps[matched_index]);
                         }
+                        close = true;
                     }
-                    close = true;
                 }
             });
 
@@ -314,5 +338,36 @@ fn draw_calc_row(ui: &mut egui::Ui, result: &str, selected: bool) {
         format!("= {result}"),
         egui::FontId::proportional(16.0),
         CALC_ACCENT,
+    );
+}
+
+fn draw_google_row(ui: &mut egui::Ui, query: &str, selected: bool) {
+    let desired_size = egui::vec2(ui.available_width(), 40.0);
+    let (rect, _response) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
+
+    let row_rect = rect.shrink2(egui::vec2(6.0, 0.0));
+
+    if selected {
+        ui.painter()
+            .rect_filled(row_rect, egui::CornerRadius::same(8), SELECTED_BG);
+    }
+
+    let icon_center = egui::pos2(row_rect.left() + 16.0, row_rect.center().y);
+    ui.painter()
+        .circle_filled(icon_center, 4.0, GOOGLE_ACCENT.gamma_multiply(0.8));
+
+    let label = format!("Search Google for \"{query}\"");
+    let text_pos = egui::pos2(row_rect.left() + 34.0, row_rect.center().y - 8.0);
+    let text_color = if selected {
+        TEXT_PRIMARY
+    } else {
+        TEXT_SECONDARY.gamma_multiply(1.4)
+    };
+    ui.painter().text(
+        text_pos,
+        egui::Align2::LEFT_TOP,
+        label,
+        egui::FontId::proportional(14.0),
+        text_color,
     );
 }

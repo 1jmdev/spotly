@@ -2869,6 +2869,7 @@ dependencies = [
  "meval",
  "serde",
  "toml",
+ "url",
 ]
 
 [[package]]

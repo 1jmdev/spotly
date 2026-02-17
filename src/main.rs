@@ -4,6 +4,7 @@ mod config;
 mod hotkey;
 mod ipc;
 mod ui;
+mod web;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
