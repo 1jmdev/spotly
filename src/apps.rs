@@ -120,10 +120,18 @@ fn parse_desktop_entry(path: &Path) -> Option<AppEntry> {
 }
 
 fn clean_exec(exec: &str) -> String {
-    exec.split_whitespace()
-        .filter(|part| !part.starts_with('%'))
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(exec.len());
+    let mut chars = exec.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            let _ = chars.next();
+            continue;
+        }
+        out.push(ch);
+    }
+
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn score_match(query: &str, name: &str) -> Option<i32> {
